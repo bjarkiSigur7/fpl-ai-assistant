@@ -168,7 +168,6 @@ class SquadState(BaseModel):
         elements = {int(el["id"]): el for el in bootstrap.get("elements") or []}
 
         history = api.entry_history(entry_id)
-        picks_payload = api.entry_picks(entry_id, last_finished)
         transfers = api.entry_transfers(entry_id)  # newest first
 
         # chip log: gw -> kind
@@ -179,6 +178,13 @@ class SquadState(BaseModel):
                 chip_events[int(row["event"])] = kind
         fh_gws = {gw for gw, kind in chip_events.items() if kind == "fh"}
 
+        # A Free-Hit squad reverts after its GW: the real squad (and bank) is the one
+        # from the latest finished GW that was NOT a Free Hit.
+        squad_gw = last_finished
+        while squad_gw in fh_gws and squad_gw > 1:
+            squad_gw -= 1
+        picks_payload = api.entry_picks(entry_id, squad_gw)
+
         # purchase prices: latest (non-Free-Hit) transfer-in cost per element id
         last_in_cost: dict[int, int] = {}
         for t in transfers:
@@ -187,7 +193,7 @@ class SquadState(BaseModel):
             last_in_cost.setdefault(int(t["element_in"]), int(t["element_in_cost"]))
 
         current_rows = {int(r["event"]): r for r in history.get("current") or []}
-        bank = int(current_rows.get(last_finished, {}).get("bank", 0))
+        bank = int(current_rows.get(squad_gw, {}).get("bank", 0))
 
         squad_ids = [int(p["element"]) for p in picks_payload.get("picks") or []]
 
@@ -196,7 +202,7 @@ class SquadState(BaseModel):
         later = [
             t
             for t in transfers
-            if last_finished < int(t.get("event", -1)) <= next_gw
+            if squad_gw < int(t.get("event", -1)) <= next_gw
             and int(t["event"]) not in fh_gws
         ]
         for t in reversed(later):  # transfer log is newest-first; apply chronologically

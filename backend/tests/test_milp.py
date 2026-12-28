@@ -630,6 +630,39 @@ def test_from_entry_offline_reconstruction() -> None:
     assert state.active_chip is None
 
 
+class _FreeHitLastGwStub(_StubClient):
+    """GW10 was a Free Hit: GW10 picks are the temporary FH squad, GW9 the real one."""
+
+    def entry_history(self, entry_id: int) -> dict[str, Any]:
+        h = super().entry_history(entry_id)
+        h["current"] = [
+            {**r, "bank": {9: 4, 10: 0}.get(r["event"], 3)} for r in h["current"]
+        ]
+        h["chips"] = [*h["chips"], {"name": "freehit", "event": 10}]
+        return h
+
+    def entry_picks(self, entry_id: int, gw: int) -> dict[str, Any]:
+        if gw == 10:  # the Free-Hit squad — must NOT be used
+            return {"picks": [{"element": i} for i in range(11, 26)]}
+        assert gw == 9
+        return {"picks": [{"element": i} for i in [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20]]}
+
+    def entry_transfers(self, entry_id: int) -> list[dict[str, Any]]:
+        fh_move = {
+            "element_in": 25, "element_in_cost": 59,
+            "element_out": 1, "element_out_cost": 50, "event": 10,  # FH week, reverted
+        }
+        return [fh_move, *super().entry_transfers(entry_id)[1:]]
+
+
+def test_from_entry_after_free_hit_uses_reverted_squad() -> None:
+    state = SquadState.from_entry(99, client=_FreeHitLastGwStub())  # type: ignore[arg-type]
+    codes = {p.player_code for p in state.squad}
+    assert codes == {1000 + i for i in [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20]}
+    assert state.bank == 4  # pre-FH bank, not the FH week's
+    assert "fh1" not in state.chips_available
+
+
 @pytest.mark.live
 def test_from_entry_live_entry_1() -> None:
     state = SquadState.from_entry(1)
