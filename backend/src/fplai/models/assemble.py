@@ -19,7 +19,7 @@ hardcoded point values) following the MODEL_DESIGN_INPUTS §1.1 decomposition:
 * defcon       ``pts_defcon(pos) * P(NB(lam_defcon * E[min]/90, defcon_disp) >=
   threshold(pos))`` with thresholds from :data:`fplai.rules.DEFCON_THRESHOLDS`;
   zero for GKP and for seasons without DefCon scoring.
-* bonus        :func:`fplai.models.bonus.expected_bonus` on an event profile
+* bonus        :func:`fplai.models.bonus.expected_bonus_sampled` on an event profile
   built from the same expectations (seeded Monte Carlo rank simulation).
 * cards        yellow/red EVs from per-match probabilities scaled by P(plays).
 * other        own-goal EV (``lam_og * E[min]/90``).
@@ -185,7 +185,7 @@ def assemble_xp(
     features: pd.DataFrame,
     season: int,
     *,
-    n_draws: int = bonus_model.DEFAULT_N_DRAWS,
+    n_draws: int = bonus_model.DEFAULT_N_EVENT_DRAWS,
     seed: int = bonus_model.DEFAULT_SEED,
     bonus_calibration: bonus_model.BonusCalibration | None = None,
 ) -> pd.DataFrame:
@@ -318,7 +318,7 @@ def assemble_xp(
     )
     xp_other = _pos_points(scoring, "own_goals", pos) * e_og
 
-    # Bonus: rank-within-match Monte Carlo on the expected event profile.
+    # Bonus: rank-within-match Monte Carlo sampling events from the expected profile.
     shares = pos.map(DEFCON_STAT_SHARES)
     share_cbi = shares.map(lambda s: s[0]).to_numpy(dtype=float)
     share_tackles = shares.map(lambda s: s[1]).to_numpy(dtype=float)
@@ -330,6 +330,7 @@ def assemble_xp(
             "gw": merged["gw"],
             "player_code": merged["player_code"],
             "fpl_fixture_id": merged["fpl_fixture_id"],
+            "team_code": merged["team_code"],
             "position": pos,
             "q1": q1,
             "q2": q2,
@@ -346,7 +347,7 @@ def assemble_xp(
             "e_own_goals": e_og,
         }
     )
-    xp_bonus = bonus_model.expected_bonus(
+    xp_bonus = bonus_model.expected_bonus_sampled(
         profile, season, n_draws=n_draws, seed=seed, calibration=bonus_calibration
     ).to_numpy() * _pos_points(scoring, "bonus", pos)
 

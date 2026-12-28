@@ -356,14 +356,14 @@ class TestInvariantsAndValidation:
     def test_bonus_calibration_passthrough(self) -> None:
         minutes, team, rates, features = single_fixture_inputs(
             2025,
-            [
-                {"position": "MID", "lam_goal": 1.0},
-                {"position": "MID", "lam_assist": 1.0},
-                {"position": "MID"},
-            ],
+            [{"position": "MID"}, {"position": "FWD"}, {"position": "DEF"}],
         )
+        # Bias alone fixes the ranking, whatever events the sampler draws.
         zero_noise = bonus.BonusCalibration(
-            bias={}, sigma_intercept=0.0, sigma_slope=0.0, sigma_floor=0.0
+            bias={"MID": 2000.0, "FWD": 1000.0},
+            sigma_intercept=0.0,
+            sigma_slope=0.0,
+            sigma_floor=0.0,
         )
         xp = assemble.assemble_xp(
             minutes, team, rates, features, 2025, bonus_calibration=zero_noise

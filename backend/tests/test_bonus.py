@@ -267,6 +267,43 @@ class TestExpectedBonus:
             bonus.expected_bonus(frame, 2026)
 
 
+class TestExpectedBonusSampled:
+    """Event-sampled E[bonus] used for forecasts."""
+
+    @staticmethod
+    def profile() -> pd.DataFrame:
+        rows = [_mid({"e_goals": 0.6, "e_assists": 0.1})] + [
+            _mid({"e_goals": 0.1, "e_assists": 0.1}) for _ in range(21)
+        ]
+        return make_profile(rows).assign(team_code=[1] * 11 + [2] * 11)
+
+    def test_favourite_is_not_a_near_certainty(self) -> None:
+        # P(no goal | 0.6 xG) is 55%, so the favourite usually misses out on bonus.
+        profile = self.profile()
+        point = bonus.expected_bonus(profile, 2026, n_draws=2000).iloc[0]
+        sampled = bonus.expected_bonus_sampled(profile, 2026, n_draws=2000)
+        assert point > 1.8
+        assert 0.7 < sampled.iloc[0] < 1.4
+        assert sampled.iloc[0] == sampled.max()
+
+    def test_total_and_determinism(self) -> None:
+        profile = self.profile()
+        a = bonus.expected_bonus_sampled(profile, 2026, seed=7)
+        assert 5.99 <= a.sum() <= 7.0
+        pd.testing.assert_series_equal(a, bonus.expected_bonus_sampled(profile, 2026, seed=7))
+
+    def test_unlikely_player_is_scaled_by_participation(self) -> None:
+        rows = [_mid(), _mid(), _mid({"q2": 0.1}), {"position": "MID", "q1": 0.0, "q2": 0.0}]
+        profile = make_profile(rows).assign(team_code=1)
+        out = bonus.expected_bonus_sampled(profile, 2026, n_draws=2000)
+        assert out.iloc[2] < 0.35  # at most 3 x 10%
+        assert out.iloc[3] == 0.0
+
+    def test_missing_team_code_raises(self) -> None:
+        with pytest.raises(ValueError, match="team_code"):
+            bonus.expected_bonus_sampled(make_profile([_mid()]), 2026)
+
+
 class TestRealizedProfileAndCalibration:
     def make_player_match(self) -> pd.DataFrame:
         return pd.DataFrame(

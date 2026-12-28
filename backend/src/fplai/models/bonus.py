@@ -1,12 +1,15 @@
 """Expected bonus points from expected BPS via rank-within-match simulation.
 
-Two public entry points (ARCHITECTURE "Model layer contracts"):
+Three public entry points (ARCHITECTURE "Model layer contracts"):
 
 * :func:`expected_bps` — map a per-player-fixture *event profile* (expected event
   counts) to expected BPS under a season's BPS matrix version.
 * :func:`expected_bonus` — map expected BPS to E[bonus] via a seeded Monte Carlo
   over the within-fixture BPS ranking with the official tie rules
   (FPL_KNOWLEDGE §1.2: tie for 1st -> 3,3,1; tie for 2nd -> 3,2,2; tie for 3rd -> 3,2,1,1).
+
+* :func:`expected_bonus_sampled` — the same ranking for *forecast* profiles, sampling
+  the match events instead of holding them at their means (used by ``assemble_xp``).
 
 Event profile contract
 ----------------------
@@ -52,12 +55,14 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
+from scipy.stats import poisson
 
 from fplai import rules
 
 __all__ = [
     "BIG_CHANCE_SAVE_SHARE",
     "DEFAULT_CALIBRATION",
+    "DEFAULT_N_EVENT_DRAWS",
     "IN_BOX_SAVE_SHARE",
     "BonusCalibration",
     "bonus_validation_table",
@@ -65,6 +70,7 @@ __all__ = [
     "calibrate",
     "event_profile_from_realized",
     "expected_bonus",
+    "expected_bonus_sampled",
     "expected_bps",
 ]
 
@@ -388,6 +394,112 @@ def expected_bonus(
         draws = rng.normal(center[:, None], sigma[:, None], size=(idx.size, n_draws))
         bonus_pts = _tie_rule_bonus(np.rint(draws))
         result.iloc[idx] = bonus_pts.mean(axis=1)
+    return result
+
+
+#: Count columns drawn as Poisson events by :func:`expected_bonus_sampled`.
+_SAMPLED_COUNTS: tuple[str, ...] = (
+    "e_goals",
+    "e_assists",
+    "e_saves",
+    "e_pen_saves",
+    "e_pen_misses",
+    "e_cbi",
+    "e_recoveries",
+    "e_tackles",
+    "e_tackled",
+    "e_yellow",
+    "e_red",
+    "e_own_goals",
+    "e_key_passes",
+    "e_shots_on_target",
+    "e_shots_off_target",
+)
+
+#: Default number of draws for :func:`expected_bonus_sampled`.
+DEFAULT_N_EVENT_DRAWS: int = 400
+
+
+def expected_bonus_sampled(
+    event_profile: pd.DataFrame,
+    season: int,
+    *,
+    n_draws: int = DEFAULT_N_EVENT_DRAWS,
+    seed: int = DEFAULT_SEED,
+    calibration: BonusCalibration | None = None,
+) -> pd.Series:
+    """Return E[bonus] for a *forecast* profile by sampling the match events.
+
+    :func:`expected_bonus` ranks noisy draws around the expected BPS, with a noise
+    scale calibrated on realized events. That is right for perfect-foresight
+    profiles, but on forecasts it omits the variance of the events themselves (a
+    goal is worth 18+ BPS and happens or does not), so the match favourite wins
+    nearly every draw and E[bonus] is overstated ~2x for top attackers.
+
+    Here each draw samples the minutes bucket, Poisson event counts and a
+    goals-conceded shock shared by each team, maps them through the same BPS matrix
+    and bias, adds the calibrated residual noise, and ranks the players who
+    played. Counts are conditioned on playing (``e / (q1 + q2)``), so their means
+    still match the profile. Requires ``team_code`` on top of the
+    :func:`expected_bonus` contract. Deterministic for a given seed and row order.
+    """
+    for required in ("fpl_fixture_id", "team_code"):
+        if required not in event_profile.columns:
+            raise ValueError(f"event_profile must have a {required!r} column")
+    cal = calibration if calibration is not None else DEFAULT_CALIBRATION
+    result = pd.Series(0.0, index=event_profile.index, name="expected_bonus")
+    if event_profile.empty:
+        return result
+
+    pos = event_profile["position"].astype(str).to_numpy()
+    team = event_profile["team_code"].to_numpy()
+
+    def unit_bps(name: str) -> np.ndarray:
+        """BPS per one unit of event ``name``, per row (expected_bps is linear)."""
+        return expected_bps(pd.DataFrame({"position": pos, name: 1.0}), season).to_numpy()
+
+    q1, q2 = _col(event_profile, "q1"), _col(event_profile, "q2")
+    p_play = q1 + q2
+    short_bps, long_bps = unit_bps("q1"), unit_bps("q2")
+    cs_bps, conceded_bps = unit_bps("e_cs"), unit_bps("e_goals_conceded")
+    e_cs, e_conceded = _col(event_profile, "e_cs"), _col(event_profile, "e_goals_conceded")
+    counts = [
+        (_col(event_profile, c), unit_bps(c))
+        for c in _SAMPLED_COUNTS
+        if c in event_profile.columns
+    ]
+    bias = cal.center(np.zeros(len(pos)), pos)
+
+    group_keys = [k for k in ("season", "gw", "fpl_fixture_id") if k in event_profile.columns]
+    rng = np.random.default_rng(seed)
+    groups = event_profile.groupby(group_keys, sort=True).indices
+    for key in sorted(groups):
+        idx = np.asarray(groups[key])
+        idx = idx[p_play[idx] > 1e-9]
+        if idx.size == 0:
+            continue
+        size = (idx.size, n_draws)
+        p = p_play[idx][:, None]
+        u = rng.random(size)
+        plays = u < p
+        full = u < q2[idx][:, None]
+        bps = np.where(full, long_bps[idx][:, None], short_bps[idx][:, None])
+        bps = bps + bias[idx][:, None]
+        for expected, unit in counts:
+            lam = np.broadcast_to(expected[idx][:, None] / p, size)
+            bps = bps + rng.poisson(lam) * unit[idx][:, None]
+        # One uniform per (team, draw): team-mates concede and keep clean sheets together.
+        u_team = np.empty(size)
+        for code in pd.unique(team[idx]):
+            u_team[team[idx] == code] = rng.random(n_draws)
+        p_cs = np.divide(e_cs[idx], q2[idx], out=np.zeros(idx.size), where=q2[idx] > 0)
+        clean = u_team < p_cs[:, None]
+        conceded = poisson.ppf(u_team, np.broadcast_to(e_conceded[idx][:, None] / p, size))
+        conceded = np.where(clean, 0.0, np.maximum(conceded, 1.0))
+        bps = bps + (clean & full) * cs_bps[idx][:, None] + conceded * conceded_bps[idx][:, None]
+        bps = bps + rng.normal(size=size) * cal.sigma(bps)
+        bonus_pts = _tie_rule_bonus(np.where(plays, np.rint(bps), -np.inf))
+        result.iloc[idx] = np.where(plays, bonus_pts, 0).mean(axis=1)
     return result
 
 
