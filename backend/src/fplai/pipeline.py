@@ -1112,6 +1112,10 @@ def run_predict(
             )
             if live_gws:
                 aug["availability"] = live.availability_frame(ctx, live_gws)
+        if ctx is not None and (target_fx["season"] == ctx.season).all():
+            pred, gw_pred, team_fx = _live_engine_predict(tables, ctx, target_fx, synth, models_dir)
+            console.print(f"[bold]predict[/bold]: {mode} — {len(pred):,} player-fixture rows")
+            return _write_predictions(pred, gw_pred, team_fx, out)
         features = build_feature_frame(aug, target="match")
         want = set(
             zip(synth["season"], synth["gw"], synth["player_code"], synth["fpl_fixture_id"],
@@ -1148,6 +1152,38 @@ def run_predict(
         rows, fixtures, tables, (minutes_model, team_model, rates_model, calibration), use_odds,
         live_adjust=live_adjust,
     )
+    return _write_predictions(pred, gw_pred, team_fx, out)
+
+
+def _live_engine_predict(
+    tables: dict[str, pd.DataFrame],
+    ctx: Any,
+    target_fx: pd.DataFrame,
+    synth: pd.DataFrame,
+    models_dir: Path | None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Live forecast with the v2 engine, retrained when a new gameweek has finished."""
+    from fplai import config, forecast
+    from fplai.data import live
+
+    root = Path(models_dir) if models_dir is not None else config.MODELS_DIR
+    tables = forecast.add_season_odds(tables, ctx.season)
+    t0 = time.perf_counter()
+    model, trained = forecast.ensure_forecaster(tables, root)
+    season, gw = model.near.trained_through or (0, 0)
+    console.print(
+        f"  engine: {'retrained' if trained else 'loaded'}, data through {season} GW{gw} "
+        f"({time.perf_counter() - t0:.0f}s)"
+    )
+    live.persist_live_tables(ctx, tables)
+    return forecast.live_forecast(model, tables, ctx, target_fx, synth)
+
+
+def _write_predictions(
+    pred: pd.DataFrame, gw_pred: pd.DataFrame, team_fx: pd.DataFrame, out: Path
+) -> dict[str, Path]:
+    """Persist the prediction frames (plus the captaincy sample) and print the top picks."""
+    out.mkdir(parents=True, exist_ok=True)
     paths = {
         "predictions": out / "predictions.parquet",
         "predictions_gw": out / "predictions_gw.parquet",
