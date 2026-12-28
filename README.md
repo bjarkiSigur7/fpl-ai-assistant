@@ -22,7 +22,23 @@ subscription, no tracking. Live at
 
 ## The receipts
 
-All numbers below come from this repo's own verification logs
+**Live predictions use the v2 engine since 28 December 2026.** Walk-forward against
+the model it replaced (trained only on earlier seasons, next-gameweek forecasts for
+every player):
+
+| | 2025-26 v1 | 2025-26 v2 | 2026-27 GW1-17 v1 | 2026-27 GW1-17 v2 |
+|---|---|---|---|---|
+| RMSE | 1.935 | **1.891** | 2.111 | **2.055** |
+| Rank correlation | 0.722 | **0.745** | 0.700 | **0.726** |
+| Minutes log-loss | 0.453 | **0.407** | 0.552 | **0.489** |
+| Actual points, weekly top 30 | 4.51 | **4.59** | 4.38 | **4.64** |
+| Actual points, weekly top 3 | 5.52 | **5.99** | **6.80** | 5.92 |
+
+The history holds final transfer counts and closing odds, slightly more than is known
+before a deadline; with this season's real pre-deadline transfer counts, RMSE rose by
+0.004. The weekly top 3 (captaincy) is not reliably better.
+
+The rest of this section was measured on the v1 model. All numbers come from this repo's own verification logs
 ([docs/STATUS.md](docs/STATUS.md)) and the benchmark spec
 ([docs/MODEL_DESIGN_INPUTS.md](docs/MODEL_DESIGN_INPUTS.md) §6). The public
 accuracy bar is **OpenFPL**
@@ -63,7 +79,7 @@ nearly as sharp as the market itself.
 
 ```
 data/       10 seasons of per-GW FPL history + xG (Understat) + odds + Elo, snapshotted daily
-models/     minutes (LightGBM buckets) · team (Dixon-Coles + odds blend) · per-90 rates · bonus → xP decomposition
+models/     engine (v2, live): minutes · team strength from odds + xG · event rates · bonus → xP decomposition
 optimizer/  multi-GW MILP on HiGHS: transfers, hits, captaincy, bench order, all 8 chips, sell-price rules
 simulate/   1,000-rollout Monte Carlo season sim pricing every chip week with uncertainty
 site/       fplai publish-static → <2 MB JSON bundle → static Next.js dashboard on GitHub Pages

@@ -29,9 +29,15 @@ data/
                       between GWs. Runs AFTER build (which drops live rows), BEFORE predict.
   crosswalk.py        Identity resolution: player_code <-> per-season element ids <-> understat
                       ids; canonical team table across FPL/Understat/ClubElo/football-data.
-features/             Feature engineering (multi-horizon windows per OpenFPL) — stage 2.
+features/             windows.py (v1 features); state.py (v2: one strictly pre-deadline row per
+                      player and gameweek).
 models/               minutes.py, team.py (Dixon-Coles), rates.py, defcon.py, bonus.py,
-                      assemble.py (xP decomposition) — stage 2.
+                      assemble.py (xP decomposition) — v1, used by the backtest and as a
+                      fallback when no live snapshot exists.
+                      strength.py (club ratings from odds, xG and goals), engine.py (v2 points
+                      model: one for next week, one for later weeks) — used for live predictions.
+forecast.py           Trains the v2 engine (again whenever a new gameweek is on disk) and runs it
+                      on the live roster: this season's odds, transfer counts, availability flags.
 optimizer/            milp.py (multi-GW MILP on HiGHS), chips.py, sensitivity.py — stage 3.
 backtest/             Walk-forward harness — stage 4.
 api/                  FastAPI app — stage 5.
